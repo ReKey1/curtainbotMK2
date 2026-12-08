@@ -29,7 +29,7 @@ Before building: copy `firmware/curtainbot2_nov19a/arduino_secrets.h.template` t
 | `scheduler.h` | NTP (`configTime`/`getLocalTime`) + `CurtainSchedule` morning/night. Morning: pre-stage at T−`ROUTINE_LEAD_MIN`, full open at T. Night: close at T only. Each fires once per matching minute. |
 | `storage.h` | NVS (`Preferences`, namespace `curtainbot`): schedules (written only on change) + per-motor fault latch. Never calibration. |
 | `commands.h` | Command registry: `COMMANDS[]` table of `{name, handler}`. Adding an action = one handler + one table row. `dispatchCommand()` returns OK / UNKNOWN / FAILED. |
-| `webpage.h` | The PROGMEM control page (HTML/CSS/JS): window graphic with two draggable curtains, per-side Open/Stop/Close, fault "Fixed it", schedules, adaptive polling (`POLL_*` constants at the top of the script). |
+| `webpage.h` | The PROGMEM control page (HTML/CSS/JS): window graphic (one center mullion) where each whole curtain is draggable (relative drag; translucent ghost shows the target), big stacked per-side Open/Stop/Close, fault "Fixed it", schedules, adaptive polling (`POLL_*` constants at the top of the script). |
 | `webui.h` | `GET /`, `GET /status` (JSON schema documented at the top of the file), `POST /command`; `webUpdate()` = idle (check every `WEB_IDLE_POLL_MS`) / active (every loop for `WEB_ACTIVE_HOLD_MS` after a request). |
 | `tools/mock_server.py` | Local preview server (see Build & Upload). |
 

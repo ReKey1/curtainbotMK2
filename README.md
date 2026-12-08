@@ -83,7 +83,7 @@ Run one full **Close**, then one full **Open** on each curtain (buttons or web U
 
 ## Web Control
 
-Browse to `http://<device-ip>/` for the control page. It shows a window with both curtains drawn at their real positions. Drag either curtain to move it there live (the dashed line marks the target until it arrives), or use each side's Open / Stop / Close buttons. Below are the morning/night schedules (saved to flash) and a Maintenance → Recalibrate button.
+Browse to `http://<device-ip>/` for the control page. It is built for phones: a window with both curtains drawn at their real positions, which you move by pressing anywhere on a curtain and sliding (a translucent blue "ghost" with a dashed edge shows where it is heading until it arrives), plus big Open / Stop / Close buttons for each side. Below are the morning/night schedules (saved to flash) and a Maintenance → Recalibrate button.
 
 The page polls `/status` every 500 ms while idle, and at about 30 Hz while you're dragging, just after a tap, or while a curtain is moving. Polling pauses when the tab is hidden. On the ESP32 side, `webUpdate()` checks for a new visitor only every 500 ms while nobody is connected, and serves every loop pass while the page is in use.
 
