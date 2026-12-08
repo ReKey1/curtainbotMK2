@@ -1,7 +1,8 @@
 // scheduler.h — NTP timekeeping + morning/night curtain routines.
-// schedulerUpdate() is called every loop() iteration. Each routine runs in
-// two quiet stages: ROUTINE_LEAD_MIN minutes before the set time the curtains
-// move to ROUTINE_MID_PCT, then fully open/close exactly at the set time.
+// schedulerUpdate() is called every loop() iteration.
+//   Morning: ROUTINE_LEAD_MIN minutes before the set time the curtains open to
+//            ROUTINE_MID_PCT, then fully open exactly at the set time.
+//   Night:   just closes at the set time (no pre-stage).
 // Each stage fires at most once per matching minute.
 #pragma once
 #include <time.h>
@@ -54,17 +55,19 @@ bool getTimeNow(struct tm& t) {
   return getLocalTime(&t, 0);
 }
 
-// Pre-stage: park the curtain at the halfway point — but only if that is in
-// the direction the routine is headed (never back away from it), and only
-// when position is calibrated (a full move at the set time covers the rest).
-void routinePreStage(Motor& m, bool opening) {
+// Morning pre-stage: open to the halfway point — only from below it (never
+// close a curtain to get there), only when position is calibrated, and never
+// if the curtain is already open, moving, or faulted. The full open at the
+// set time covers the rest.
+void morningPreStage(Motor& m) {
+  if (m.isFaulted() || m.isMoving() || m.getState() == Motor::OPEN) return;
   float pct = m.positionPercent();
-  if (pct < 0) return;
-  if (opening ? (pct >= ROUTINE_MID_PCT) : (pct <= ROUTINE_MID_PCT)) return;
+  if (pct < 0 || pct >= ROUTINE_MID_PCT) return;
   m.moveToPercent(ROUTINE_MID_PCT);
 }
 
-// Main stage: drive fully into the endpoint (skipped if already there).
+// Main stage: drive fully into the endpoint (skipped if already there;
+// a faulted motor refuses to move).
 void routineFinal(Motor& m, bool opening) {
   if (opening) {
     if (m.getState() != Motor::OPEN) m.moveOpen();
@@ -79,8 +82,8 @@ void schedulerUpdate() {
 
   if (morningSched.preDue(t, ROUTINE_LEAD_MIN)) {
     Serial.println("[SCHED] Morning soon - opening halfway");
-    routinePreStage(motorLeft, true);
-    routinePreStage(motorRight, true);
+    morningPreStage(motorLeft);
+    morningPreStage(motorRight);
   }
   if (morningSched.due(t)) {
     Serial.println("[SCHED] Morning time - opening fully");
@@ -88,11 +91,6 @@ void schedulerUpdate() {
     routineFinal(motorRight, true);
   }
 
-  if (nightSched.preDue(t, ROUTINE_LEAD_MIN)) {
-    Serial.println("[SCHED] Night soon - closing halfway");
-    routinePreStage(motorLeft, false);
-    routinePreStage(motorRight, false);
-  }
   if (nightSched.due(t)) {
     Serial.println("[SCHED] Night time - closing fully");
     routineFinal(motorLeft, false);

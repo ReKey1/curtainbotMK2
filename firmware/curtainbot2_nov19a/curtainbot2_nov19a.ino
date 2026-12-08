@@ -10,15 +10,19 @@
     config.h      — every tunable (WiFi timeout, NTP/timezone, motor tuning, schedule defaults)
     control.h     — Motor class (self-tuning stall detection, position tracking,
                     go-to-position), buttons, LEDs, controlSetup()/controlLoop()
-    scheduler.h   — NTP sync + two-stage morning/night routines (half at T-5 min,
-                    fully open/closed at the set time)
+                    runaway/overtravel FAULT latch
+    scheduler.h   — NTP sync + routines (morning: half at T-5 min, fully open
+                    at T; night: just closes at T)
+    storage.h     — flash (NVS): schedules + fault latches. Not calibration.
     commands.h    — command registry; add a row to COMMANDS[] to add an action
-    webui.h       — HTML page + GET /status + POST /command
+    webpage.h     — the HTML/CSS/JS control page (preview it locally with
+                    `python tools/mock_server.py` — no flashing needed)
+    webui.h       — GET / + GET /status + POST /command, idle/active cadence
 
   Note: position calibration (travel span / direction / endpoint) lives in
   RAM only — it does not survive a reboot. After power-up, do one full close
   then one full open per curtain (buttons or web UI) to (re)learn it before
-  go-to-position or the routine's halfway pre-stage will work.
+  go-to-position or the morning's halfway pre-stage will work.
 
   Setup: copy arduino_secrets.h.template to arduino_secrets.h and fill in WiFi
   credentials. Timezone (JST) and all tuning live in config.h.
@@ -56,6 +60,7 @@ void wifiConnect() {
 
 void setup() {
   controlSetup();       // Serial @115200, motors, encoders, buttons, LEDs
+  storageBegin();       // saved schedules + fault latches
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
 
@@ -66,7 +71,8 @@ void setup() {
 
 void loop() {
   controlLoop();            // motor ramp/stall updates + physical buttons
-  server.handleClient();    // web UI / API
-  schedulerUpdate();        // routine sweeps + fire morning/night when due
+  webUpdate();              // web UI / API (idle 500 ms / active every pass)
+  schedulerUpdate();        // fire morning/night routines when due
+  storageUpdate();          // persist fault latch changes
   digitalWrite(LED_PIN, WiFi.status() == WL_CONNECTED ? HIGH : LOW);
 }

@@ -8,6 +8,7 @@
 #include <ArduinoJson.h>
 #include "control.h"
 #include "scheduler.h"
+#include "storage.h"
 
 typedef bool (*CommandFn)(JsonObjectConst args);
 
@@ -46,8 +47,8 @@ bool cmdGotoBoth(JsonObjectConst args) {
 
 // ---- Schedules -------------------------------------------------------------
 // args: hour (0-23), min (0-59), enabled (bool); missing fields keep their
-// current value (ArduinoJson's `|` default operator).
-bool setSchedule(CurtainSchedule& sched, JsonObjectConst args) {
+// current value (ArduinoJson's `|` default operator). Saved to flash.
+bool setSchedule(CurtainSchedule& sched, const char* key, JsonObjectConst args) {
   int  h  = args["hour"]    | sched.hour;
   int  m  = args["min"]     | sched.min;
   bool en = args["enabled"] | sched.enabled;
@@ -55,11 +56,16 @@ bool setSchedule(CurtainSchedule& sched, JsonObjectConst args) {
   sched.hour    = h;
   sched.min     = m;
   sched.enabled = en;
+  saveSchedule(sched, key);
   return true;
 }
 
-bool cmdSetMorning(JsonObjectConst args) { return setSchedule(morningSched, args); }
-bool cmdSetNight(JsonObjectConst args)   { return setSchedule(nightSched, args); }
+bool cmdSetMorning(JsonObjectConst args) { return setSchedule(morningSched, "morn", args); }
+bool cmdSetNight(JsonObjectConst args)   { return setSchedule(nightSched, "night", args); }
+
+// ---- Fault latch ("Fixed it") ----------------------------------------------
+bool cmdClearFaultLeft(JsonObjectConst)  { motorLeft.clearFault();  return true; }
+bool cmdClearFaultRight(JsonObjectConst) { motorRight.clearFault(); return true; }
 
 // ---- Maintenance ------------------------------------------------------------
 bool cmdRecalibrate(JsonObjectConst) {
@@ -84,6 +90,8 @@ const Command COMMANDS[] = {
   { "goto_both",   cmdGotoBoth   },
   { "set_morning", cmdSetMorning },
   { "set_night",   cmdSetNight   },
+  { "clear_fault_left",  cmdClearFaultLeft  },
+  { "clear_fault_right", cmdClearFaultRight },
   { "recalibrate", cmdRecalibrate },
 };
 
