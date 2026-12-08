@@ -1,0 +1,48 @@
+name: Build firmware
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  compile:
+    name: Compile for ESP32
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core and libraries
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.7
+          arduino-cli lib install "ArduinoJson@7.4.2"
+
+      - name: Use placeholder WiFi secrets
+        run: |
+          cp firmware/curtainbot2_nov19a/arduino_secrets.h.template \
+             firmware/curtainbot2_nov19a/arduino_secrets.h
+
+      - name: Compile sketch
+        run: |
+          arduino-cli compile --warnings default \
+            --fqbn esp32:esp32:esp32doit-devkit-v1 \
+            firmware/curtainbot2_nov19a
+
+  mock-server:
+    name: Mock server smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start mock server and hit the API
+        run: |
+          python tools/mock_server.py --port 8000 &
+          for i in $(seq 1 20); do curl -sf http://localhost:8000/status && break; sleep 0.5; done
+          curl -sf http://localhost:8000/ | grep -q CurtainBot
+          curl -sf -X POST http://localhost:8000/command -d '{"cmd":"open_left"}' | grep -q '"ok": true'
