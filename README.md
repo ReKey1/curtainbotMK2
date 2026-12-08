@@ -1,6 +1,6 @@
 # AutoCurtain Mark 2
 
-ESP32-powered automatic curtain controller. Controls two independent motorized curtains via an L298N motor driver using quadrature encoder feedback — no physical limit switches required. Fully local: the ESP32 hosts its own touch-friendly web UI + JSON API on your LAN, keeps time via NTP, and runs quiet two-stage morning/night routines.
+ESP32-powered automatic curtain controller. Controls two independent motorized curtains via an L298N motor driver using quadrature encoder feedback — no physical limit switches required. Fully local: the ESP32 hosts its own touch-friendly web UI + JSON API on your LAN, keeps time via NTP, and runs quiet morning/night routines.
 
 <p align="center">
   <img src="docs/images/enclosure-installed.jpg" alt="AutoCurtain Mark 2 installed on curtain rail" width="500">
@@ -12,7 +12,7 @@ ESP32-powered automatic curtain controller. Controls two independent motorized c
 - **Self-tuning stall detection** — each move learns its own healthy encoder rate, so end-of-travel is detected reliably regardless of belt tension; no limit switches
 - **Absolute position tracking** — full travels calibrate the encoder span (persisted to flash), enabling "go to 50%" style commands from the web UI
 - **Local web control** — minimal touch-first web page served from the ESP32; no cloud, no accounts
-- **Scheduled routines** — two-stage open/close: half way 5 minutes before the set time, fully open/closed at the set time (NTP, Japan Standard Time)
+- **Scheduled routines** — morning opens halfway 5 minutes early, then fully at the set time; night just closes at the set time (NTP, Japan Standard Time; schedules saved to flash)
 - **Physical button control** — debounced buttons; press stops a moving curtain, otherwise alternates direction
 - **PWM ramp control** — smooth motor acceleration to reduce curtain jerk
 - **LED status indicators** — per-motor movement feedback + WiFi connection status
@@ -83,7 +83,19 @@ Run one full **Close**, then one full **Open** on each curtain (buttons or web U
 
 ## Web Control
 
-Browse to `http://<device-ip>/` for the control page: per-curtain Open / Stop / Close, a go-to-position slider, and morning/night schedule settings.
+Browse to `http://<device-ip>/` for the control page. It shows a window with both curtains drawn at their real positions. Drag either curtain to move it there live (the dashed line marks the target until it arrives), or use each side's Open / Stop / Close buttons. Below are the morning/night schedules (saved to flash) and a Maintenance → Recalibrate button.
+
+The page polls `/status` every 500 ms while idle, and at about 30 Hz while you're dragging, just after a tap, or while a curtain is moving. Polling pauses when the tab is hidden. On the ESP32 side, `webUpdate()` checks for a new visitor only every 500 ms while nobody is connected, and serves every loop pass while the page is in use.
+
+**Motor faults.** If a motor drives for `MOTOR_MAX_RUN_MS` (30 s) without reaching a limit, or its encoder runs a full travel past an end, it has probably slipped off its pulley. That motor locks in `FAULT`, its LED blinks, and buttons, web commands and routines are ignored, even after a reboot. Fix the hardware, then press **Fixed it** on the page. One full open or close then restores position tracking.
+
+### Preview the UI without flashing
+
+```bash
+python tools/mock_server.py      # http://localhost:8000  (--lan to test from a phone)
+```
+
+The mock server serves `firmware/curtainbot2_nov19a/webpage.h` straight from disk (edit, then refresh) and simulates both curtains behind the same `/status` + `/command` API. A small dev toolbar lets you detach a motor (runaway fault), add an obstruction, or power-cycle. It needs only the Python 3 standard library; run `python tools/mock_server.py --help` for the options.
 
 ### HTTP API
 
@@ -94,6 +106,7 @@ Browse to `http://<device-ip>/` for the control page: per-curtain Open / Stop / 
 | `open_left` / `close_left` / `stop_left` | — | Drive/stop the left curtain (same for `_right`, `_both`) |
 | `goto_left` / `goto_right` / `goto_both` | `pos` 0–100 | Move to an absolute position (needs calibration) |
 | `set_morning` / `set_night` | `hour`, `min`, `enabled` | Configure the schedules |
+| `clear_fault_left` / `clear_fault_right` | — | "Fixed it": unlock a faulted motor |
 | `recalibrate` | — | Forget span/position; next full close + open re-learns |
 
 ## Motor State Machine
@@ -101,8 +114,11 @@ Browse to `http://<device-ip>/` for the control page: per-curtain Open / Stop / 
 ```
 STOPPED ──open cmd──▶ MOVING_OPEN  ──stall at limit──▶ OPEN
 STOPPED ──close cmd─▶ MOVING_CLOSED──stall at limit──▶ CLOSED
-moveToPercent(pct) ──▶ MOVING_* ──target reached──▶ STOPPED
+moveToPercent(pct) ──▶ MOVING_* ──slow, brake, settle, creep──▶ STOPPED
+MOVING_* ──ran > 30 s / overtravel──▶ FAULT ──"Fixed it"──▶ STOPPED
 ```
+
+Go-to-position slows down inside the last `GOTO_SLOW_ZONE_PCT` of the move, brakes at the target, waits for the motor to settle, then creeps back (up to `GOTO_MAX_CORRECTIONS` tries) if it's outside `GOTO_TOLERANCE_TICKS`. Serial prints the final error of every go-to, which you can use to tune `GOTO_MIN_PWM` and the tolerance.
 
 Stall detection samples the encoder every `STALL_CHECK_MS`. Each move ratchets up its own cruise rate (highest delta seen — it only rises, so a slipping belt can't drag it down); dropping below `STALL_RATIO` of that rate (never below the `STALL_MIN_TICKS` floor) marks the mechanical limit and locks the state to `OPEN`/`CLOSED`. Endpoint stalls also re-anchor position tracking, and full travels re-measure the span, so calibration self-corrects over time — but only within a single power-on session; it's not written to flash.
 
@@ -123,10 +139,14 @@ curtainbotMARK2/
 │       ├── curtainbot2_nov19a.ino # Thin orchestrator (setup/loop)
 │       ├── config.h               # Every tunable in one place
 │       ├── control.h              # Motor class, encoder ISRs, button logic
-│       ├── scheduler.h            # NTP + two-stage morning/night routines
+│       ├── scheduler.h            # NTP + morning (half, then open) / night (close) routines
+│       ├── storage.h              # Flash: schedules + fault latches (not calibration)
 │       ├── commands.h             # Command registry (one row per action)
-│       ├── webui.h                # Embedded web page + HTTP API
+│       ├── webpage.h              # The control page (HTML/CSS/JS)
+│       ├── webui.h                # HTTP API + idle/active serving cadence
 │       └── arduino_secrets.h.template
+├── tools/
+│   └── mock_server.py             # Local UI preview (no flashing)
 └── docs/
     └── images/
 ```
