@@ -12,7 +12,7 @@ This is an Arduino project — there are no traditional build scripts. Compile a
 - **Arduino IDE**: Open `firmware/curtainbot2_nov19a/curtainbot2_nov19a.ino`, select board `ESP32 DoiT DevKit V1`, and upload.
 - **Arduino CLI**: `arduino-cli compile --fqbn esp32:esp32:esp32doit-devkit-v1 firmware/curtainbot2_nov19a && arduino-cli upload -p <PORT> --fqbn esp32:esp32:esp32doit-devkit-v1 firmware/curtainbot2_nov19a`
 - **Serial monitor baud rate**: 115200
-- Libraries: ESP32 core 3.x (`WebServer`, `Preferences`, `ledcAttach` API), ArduinoJson v7.
+- Libraries: ESP32 core 3.x (`WebServer`, `ledcAttach` API), ArduinoJson v7.
 
 Before building: copy `firmware/curtainbot2_nov19a/arduino_secrets.h.template` to `arduino_secrets.h` and fill in `SECRET_SSID` / `SECRET_OPTIONAL_PASS`. Timezone is set to JST in `config.h` (`GMT_OFFSET_SEC`).
 
@@ -22,10 +22,9 @@ Before building: copy `firmware/curtainbot2_nov19a/arduino_secrets.h.template` t
 
 | File | Role |
 |------|------|
-| `curtainbot2_nov19a.ino` | Thin orchestrator: `setup()` = controlSetup → calibrationBegin → WiFi → NTP → web server; `loop()` = controlLoop → handleClient → schedulerUpdate → calibrationUpdate. |
+| `curtainbot2_nov19a.ino` | Thin orchestrator: `setup()` = controlSetup → WiFi → NTP → web server; `loop()` = controlLoop → handleClient → schedulerUpdate. |
 | `config.h` | Every tunable: HTTP port, WiFi timeout, NTP/timezone (JST), motor speed/ramp/direction flags, stall detection, go-to deadband, routine staging, schedule defaults. No magic numbers elsewhere. |
 | `control.h` | `Motor` class + two globals `motor1` / `motor2`, encoder ISRs, `controlSetup()`, `controlLoop()` (buttons + LEDs). **Placement**: `motorRight = motor1` (GPIO 16/17/5), `motorLeft = motor2` (GPIO 18/19/4) — user-facing code uses the `motorLeft`/`motorRight` aliases. |
-| `calibration.h` | Persists each motor's learned calibration (travel span, opening encoder sign, last endpoint state) to NVS (`Preferences`, namespace `curtainbot`). Auto-saves when a motor flags `consumeCalibDirty()`. |
 | `scheduler.h` | NTP (`configTime`/`getLocalTime`) + `CurtainSchedule` morning/night with two-stage firing (pre-stage at T−`ROUTINE_LEAD_MIN`, main stage at T; each once per matching minute). |
 | `commands.h` | Command registry: `COMMANDS[]` table of `{name, handler}`. Adding an action = one handler + one table row. `dispatchCommand()` returns OK / UNKNOWN / FAILED. |
 | `webui.h` | PROGMEM barebones HTML page, `GET /` (page), `GET /status` (JSON), `POST /command` (JSON → dispatchCommand). |
@@ -41,8 +40,8 @@ moveToPercent(pct) ──> MOVING_* ──target reached──> STOPPED
 ```
 
 - **Self-tuning stall detection**: after the ramp, each move ratchets up its own cruise rate (highest encoder delta per `STALL_CHECK_MS` window — rises only, so a slipping belt can't drag it down); stall when the rate drops below `STALL_RATIO` of that cruise rate, never below the `STALL_MIN_TICKS` floor. Limits are inferred by stall, not switches.
-- **Position tracking**: a full endpoint-to-endpoint travel measures `travelSpanTicks`; endpoint stalls re-anchor the tick position, so `positionPercent()` (0 = closed, 100 = open, -1 = uncalibrated) stays accurate. Calibration persists across reboots via `calibration.h`. If a stall happens more than `ENDPOINT_TOLERANCE_PCT` from the expected endpoint, it is treated as an obstruction (state STOPPED, calibration untouched).
-- **Calibration bootstrap**: after first flash (or `recalibrate`), one full close then one full open teaches sign + span.
+- **Position tracking**: a full endpoint-to-endpoint travel measures `travelSpanTicks`; endpoint stalls re-anchor the tick position, so `positionPercent()` (0 = closed, 100 = open, -1 = uncalibrated) stays accurate. If a stall happens more than `ENDPOINT_TOLERANCE_PCT` from the expected endpoint, it is treated as an obstruction (state STOPPED, calibration untouched).
+- **Calibration is RAM-only, not persisted**: it does not survive a reboot (deliberately — a full endpoint stall used to write to flash every time, which was more flash wear than the position data was worth). After every flash/reboot (or `recalibrate`), one full close then one full open teaches sign + span again.
 
 ### Two-stage routines
 

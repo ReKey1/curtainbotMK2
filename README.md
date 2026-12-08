@@ -79,7 +79,7 @@ Open `firmware/curtainbot2_nov19a/curtainbot2_nov19a.ino` in Arduino IDE and sel
 Connect the ESP32 via USB and click Upload. Open the Serial Monitor at **115200 baud** — the device prints its IP address once WiFi connects.
 
 **6. Calibrate**
-Run one full **Close**, then one full **Open** on each curtain (buttons or web UI). This teaches the firmware each curtain's travel span and direction; position tracking and go-to then work, and the calibration persists across reboots.
+Run one full **Close**, then one full **Open** on each curtain (buttons or web UI). This teaches the firmware each curtain's travel span and direction; position tracking and go-to then work. Calibration lives in RAM only and does not survive a reboot — repeat this after every power cycle or reflash.
 
 ## Web Control
 
@@ -104,7 +104,7 @@ STOPPED ──close cmd─▶ MOVING_CLOSED──stall at limit──▶ CLOSED
 moveToPercent(pct) ──▶ MOVING_* ──target reached──▶ STOPPED
 ```
 
-Stall detection samples the encoder every `STALL_CHECK_MS`. Each move ratchets up its own cruise rate (highest delta seen — it only rises, so a slipping belt can't drag it down); dropping below `STALL_RATIO` of that rate (never below the `STALL_MIN_TICKS` floor) marks the mechanical limit and locks the state to `OPEN`/`CLOSED`. Endpoint stalls also re-anchor position tracking, and full travels re-measure the span, so calibration self-corrects over time.
+Stall detection samples the encoder every `STALL_CHECK_MS`. Each move ratchets up its own cruise rate (highest delta seen — it only rises, so a slipping belt can't drag it down); dropping below `STALL_RATIO` of that rate (never below the `STALL_MIN_TICKS` floor) marks the mechanical limit and locks the state to `OPEN`/`CLOSED`. Endpoint stalls also re-anchor position tracking, and full travels re-measure the span, so calibration self-corrects over time — but only within a single power-on session; it's not written to flash.
 
 ## Installation
 
@@ -123,7 +123,6 @@ curtainbotMARK2/
 │       ├── curtainbot2_nov19a.ino # Thin orchestrator (setup/loop)
 │       ├── config.h               # Every tunable in one place
 │       ├── control.h              # Motor class, encoder ISRs, button logic
-│       ├── calibration.h          # Travel span/position persistence (NVS)
 │       ├── scheduler.h            # NTP + two-stage morning/night routines
 │       ├── commands.h             # Command registry (one row per action)
 │       ├── webui.h                # Embedded web page + HTTP API

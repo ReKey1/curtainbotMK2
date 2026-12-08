@@ -8,7 +8,6 @@
 #include <ArduinoJson.h>
 #include "control.h"
 #include "scheduler.h"
-#include "calibration.h"
 
 typedef bool (*CommandFn)(JsonObjectConst args);
 
@@ -64,7 +63,8 @@ bool cmdSetNight(JsonObjectConst args)   { return setSchedule(nightSched, args);
 
 // ---- Maintenance ------------------------------------------------------------
 bool cmdRecalibrate(JsonObjectConst) {
-  calibrationClear();
+  motorLeft.clearCalibration();
+  motorRight.clearCalibration();
   return true;
 }
 

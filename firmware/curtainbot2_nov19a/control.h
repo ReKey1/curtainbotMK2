@@ -73,12 +73,13 @@ private:
   int openDirection;   // 1 or -1
   int closeDirection;  // 1 or -1
 
-  // Position calibration (learned from full travels, persisted via calibration.h)
+  // Position calibration (learned from full travels; lives in RAM only —
+  // a reboot forgets it, same as after first flash, and needs one full
+  // close + full open to re-learn).
   long travelSpanTicks;  // encoder ticks across full travel; 0 = not yet measured
   int  openSign;         // sign of encoder delta while opening; 0 = unknown
   bool anchorValid;      // closedAnchor can be trusted
   long closedAnchor;     // encoder count at the fully-closed position
-  bool calibDirtyFlag;   // calibration changed since last save
 
   // Per-move bookkeeping (for span measurement and go-to targets)
   long  moveStartCount;
@@ -116,7 +117,6 @@ public:
       openSign(0),
       anchorValid(false),
       closedAnchor(0),
-      calibDirtyFlag(false),
       moveStartCount(0),
       moveStartState(STOPPED),
       hasTarget(false),
@@ -232,39 +232,14 @@ public:
   long getTravelSpan() const { return travelSpanTicks; }
   int getOpenSign() const { return openSign; }
 
-  // Restore persisted calibration at boot. savedState is the raw State value
-  // saved at the last endpoint stall, or -1 if unknown; the current encoder
-  // count is re-anchored to that endpoint.
-  void restoreCalibration(long span, int sign, int savedState) {
-    travelSpanTicks = span;
-    openSign = sign;
-    if (savedState == (int)OPEN || savedState == (int)CLOSED) {
-      currentState = (State)savedState;
-      lastCommandedOpen = (savedState == (int)OPEN);
-      long enc = *encCountPtr;
-      if (savedState == (int)CLOSED) {
-        closedAnchor = enc;
-        anchorValid = true;
-      } else if (sign != 0 && span > 0) {
-        closedAnchor = enc - sign * span;
-        anchorValid = true;
-      }
-    }
-  }
-
+  // Forget everything (the "recalibrate" command). The next full close +
+  // full open re-learns span, direction, and position.
   void clearCalibration() {
     travelSpanTicks = 0;
     openSign = 0;
     anchorValid = false;
-    calibDirtyFlag = false;
   }
 
-  bool consumeCalibDirty() {
-    bool d = calibDirtyFlag;
-    calibDirtyFlag = false;
-    return d;
-  }
-  
   // ===== Main Update (call in loop) =====
   void update() {
     if (!isMoving()) return;
@@ -366,7 +341,6 @@ private:
     if (openSign == 0 && enc != moveStartCount) {
       int travelSign = (enc > moveStartCount) ? 1 : -1;
       openSign = opening ? travelSign : -travelSign;
-      calibDirtyFlag = true;
     }
 
     // A full endpoint-to-endpoint travel measures the span. Ignore
@@ -377,7 +351,6 @@ private:
         travelSpanTicks = (travelSpanTicks == 0)
           ? measured
           : (travelSpanTicks + measured) / 2;  // smooth over belt-tension noise
-        calibDirtyFlag = true;
         Serial.print("Travel span calibrated: ");
         Serial.print(travelSpanTicks);
         Serial.println(" ticks");
@@ -400,7 +373,6 @@ private:
     }
     hasTarget = false;
     currentPosition = enc;
-    calibDirtyFlag = true;  // persist the endpoint state
   }
 
   void startMovement(int direction) {
