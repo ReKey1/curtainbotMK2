@@ -15,8 +15,8 @@
 //     "night":   { ...same... },
 //     "timeSynced": bool, "time": "HH:MM" (only when synced) }
 //
-// Polling cadence: webUpdate() only checks for a new visitor every
-// WEB_IDLE_POLL_MS while idle, and serves every loop pass while active.
+// webUpdate() serves every loop pass and drops connections that never send a
+// request (they would otherwise block the one-client-at-a-time server).
 #pragma once
 #include <WiFi.h>
 #include <WebServer.h>
@@ -28,11 +28,6 @@
 #include "webpage.h"
 
 WebServer server(HTTP_PORT);
-
-unsigned long lastWebActivityMs = 0;
-bool webActive = false;
-
-void markWebActivity() { lastWebActivityMs = millis(); }
 
 const char* stateToString(Motor::State s) {
   switch (s) {
@@ -74,12 +69,10 @@ void scheduleToJson(JsonObject o, const CurtainSchedule& s) {
 }
 
 void handleRoot() {
-  markWebActivity();
   server.send_P(200, "text/html", HTML_PAGE);
 }
 
 void handleStatus() {
-  markWebActivity();
   JsonDocument doc;
   motorToJson(doc["left"].to<JsonObject>(), motorLeft);
   motorToJson(doc["right"].to<JsonObject>(), motorRight);
@@ -106,7 +99,6 @@ void handleStatus() {
 }
 
 void handleCommand() {
-  markWebActivity();
   if (!server.hasArg("plain")) {
     server.send(400, "application/json", "{\"error\":\"no body\"}");
     return;
@@ -119,10 +111,11 @@ void handleCommand() {
   }
 
   const char* cmd = doc["cmd"] | "";
-  Serial.print("[HTTP] Command: ");
-  Serial.println(server.arg("plain"));
+  CmdResult result = dispatchCommand(cmd, doc.as<JsonObjectConst>());
+  Serial.print("[HTTP] ");
+  Serial.println(cmd);
 
-  switch (dispatchCommand(cmd, doc.as<JsonObjectConst>())) {
+  switch (result) {
     case CmdResult::OK:
       server.send(200, "application/json", "{\"ok\":true}");
       break;
@@ -143,25 +136,24 @@ void webBegin() {
 }
 
 // Call every loop (replaces server.handleClient()).
-// Idle: look for a new visitor every WEB_IDLE_POLL_MS. Active (a client
-// connected, or a request served within WEB_ACTIVE_HOLD_MS): every pass.
 void webUpdate() {
-  static unsigned long lastIdleCheck = 0;
-  unsigned long now = millis();
-
-  bool active = (lastWebActivityMs != 0) && (now - lastWebActivityMs < WEB_ACTIVE_HOLD_MS);
-  if (!active && now - lastIdleCheck < WEB_IDLE_POLL_MS) return;
-  lastIdleCheck = now;
+  static unsigned long waitingSince = 0;  // when the current client started idling
 
   server.handleClient();
-  if (server.client().connected()) {
-    markWebActivity();  // a visitor arrived: switch to fast serving right away
-    active = true;
-  }
 
-  if (active != webActive) {
-    webActive = active;
-    Serial.println(active ? "[WEB] active - serving every loop"
-                          : "[WEB] idle - checking for visitors every 500 ms");
+  // After handleClient() returns, a still-connected client means it hasn't
+  // sent its request yet (served clients are closed). Give it a moment, then
+  // drop it so it can't block everyone else for HTTP_MAX_DATA_WAIT (5 s).
+  NetworkClient& c = server.client();
+  if (c.connected() && !c.available()) {
+    unsigned long now = millis();
+    if (waitingSince == 0) {
+      waitingSince = now;
+    } else if (now - waitingSince > WEB_CLIENT_STALL_MS) {
+      c.stop();
+      waitingSince = 0;
+    }
+  } else {
+    waitingSince = 0;
   }
 }

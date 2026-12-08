@@ -78,13 +78,14 @@ const unsigned long MOTOR_MAX_RUN_MS = 30000;  // continuous drive time limit (m
 const float OVERTRAVEL_PCT = 100.0f;           // 0 disables the check
 const unsigned long FAULT_BLINK_MS = 250;      // motor LED blink rate while faulted
 
-// ===== Web server polling cadence ===========================================
-// Idle (nobody on the page): look for a new visitor every WEB_IDLE_POLL_MS.
-// Active (a request in the last WEB_ACTIVE_HOLD_MS): serve every loop pass.
-// The page itself polls /status every 500 ms when idle and ~30 Hz while in
-// use (see POLL_* constants at the top of the script in webpage.h).
-const unsigned long WEB_IDLE_POLL_MS   = 500;
-const unsigned long WEB_ACTIVE_HOLD_MS = 2000;
+// ===== Web server responsiveness ===========================================
+// The ESP32 WebServer serves one client at a time and would wait up to 5 s
+// for a connection that never sends a request (phone browsers open spare
+// "pre-connect" sockets; aborted fetches leave others). Such a socket blocks
+// every other request, so webUpdate() drops it after WEB_CLIENT_STALL_MS.
+const unsigned long WEB_CLIENT_STALL_MS = 400;
+// WiFi modem power-save adds ~100-300 ms to every request; keep it off.
+const bool WIFI_POWER_SAVE = false;
 
 // ===== Routine staging ======================================================
 // Morning routine: ROUTINE_LEAD_MIN minutes before the set time the curtains

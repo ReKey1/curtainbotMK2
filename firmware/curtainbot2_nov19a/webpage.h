@@ -143,7 +143,6 @@ const char HTML_PAGE[] PROGMEM = R"rawliteral(
   }
   .toggle { display: flex; align-items: center; gap: 6px; font-size: 0.95rem; color: var(--muted); }
   input[type=checkbox] { width: 30px; height: 30px; accent-color: var(--accent); }
-  .sched button { width: 84px; flex: 0 0 84px; min-height: 52px; }
   details summary { cursor: pointer; color: var(--muted); padding: 6px 2px; }
   details button { margin-top: 10px; }
   footer { text-align: center; color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
@@ -208,9 +207,8 @@ const char HTML_PAGE[] PROGMEM = R"rawliteral(
     <div class="row">
       <input type="time" id="morning-time">
       <label class="toggle"><input type="checkbox" id="morning-on">On</label>
-      <button onclick="sendSched('morning')">Set</button>
     </div>
-    <div class="current" id="morning-current">Currently: --</div>
+    <div class="current" id="morning-current">--</div>
   </div>
   <div class="sched">
     <div class="name">Night</div>
@@ -218,9 +216,8 @@ const char HTML_PAGE[] PROGMEM = R"rawliteral(
     <div class="row">
       <input type="time" id="night-time">
       <label class="toggle"><input type="checkbox" id="night-on">On</label>
-      <button onclick="sendSched('night')">Set</button>
     </div>
-    <div class="current" id="night-current">Currently: --</div>
+    <div class="current" id="night-current">--</div>
   </div>
 </div>
 
@@ -235,14 +232,15 @@ const char HTML_PAGE[] PROGMEM = R"rawliteral(
 <footer id="footer">Device time: --</footer>
 
 <script>
-// ---- Polling policy -------------------------------------------------------
-// Fast while the page is in use (dragging, just tapped something, or a curtain
-// is moving); slow otherwise; paused while the tab is hidden. One request in
-// flight at a time, so the real rate self-limits to what the ESP32 can serve.
-const POLL_FAST_MS   = 33;    // ~30 Hz
-const POLL_SLOW_MS   = 500;
-const FAST_LINGER_MS = 2000;  // stay fast this long after the last input
-const DRAG_SEND_MS   = 100;   // min gap between go-to commands while dragging
+// ---- Polling ----------------------------------------------------------------
+// The ESP32 serves one request at a time over a fresh connection each, so
+// polling is kept modest: faster while a curtain is moving or a command is
+// waiting to be confirmed, slower otherwise, paused while the tab is hidden.
+// Queued commands always go before the next poll.
+const POLL_ACTIVE_MS = 250;
+const POLL_IDLE_MS   = 1500;
+const FETCH_TIMEOUT_MS = 2500;
+const PENDING_GIVEUP_MS = 4000;  // drop a ghost if the device never starts moving
 
 // Curtain geometry, in % of the window width: a fully open panel bunches to
 // GATHERED_PCT; a closed one covers its half.
@@ -250,18 +248,40 @@ const GATHERED_PCT = 10, HALF_PCT = 50;
 
 const SIDES = ['left', 'right'];
 const $ = id => document.getElementById(id);
-let status = null, lastInput = 0, timer = null, inflight = false;
-let pollTimes = [];
+let status = null, timer = null, inflight = false, failures = 0;
 
+// Per side: the drag in progress, and the pending (sent, not yet confirmed)
+// target, which the ghost curtain shows until a status read confirms it.
 const ui = {};
-for (const s of SIDES) ui[s] = { dragging: false, val: null, sentVal: null, sending: false,
-                                 lastSend: 0, pendingT: 0, pumpTimer: null };
+for (const s of SIDES) ui[s] = { dragging: false, val: null, pending: null };
 
 // ---- Geometry ---------------------------------------------------------------
 function widthFor(pos) { return GATHERED_PCT + (HALF_PCT - GATHERED_PCT) * (1 - pos / 100); }
 function posForWidth(w) {
   const pos = 100 * (1 - (w - GATHERED_PCT) / (HALF_PCT - GATHERED_PCT));
   return Math.round(Math.min(100, Math.max(0, pos)));
+}
+
+// ---- Pending targets --------------------------------------------------------
+function setPending(side, val) {
+  ui[side].pending = { val, sentAt: performance.now(), seenMoving: false };
+}
+// Called with every fresh status: keep the ghost until the device has moved
+// there (or clearly isn't going to).
+function updatePending(side, m) {
+  const p = ui[side].pending;
+  if (!p || queuedMove(side)) return;  // not delivered yet
+  const moving = m.state.startsWith('MOVING');
+  if (moving) { p.seenMoving = true; return; }
+  const arrived = m.pos >= 0 && Math.abs(m.pos - p.val) <= 2;
+  const ended = p.seenMoving;
+  const gaveUp = performance.now() - p.sentAt > PENDING_GIVEUP_MS;
+  if (arrived || ended || gaveUp || m.state === 'FAULT') ui[side].pending = null;
+}
+function ghostTarget(side) {
+  const u = ui[side];
+  if (u.dragging) return u.val;
+  return u.pending ? u.pending.val : null;
 }
 
 // ---- Rendering --------------------------------------------------------------
@@ -280,14 +300,6 @@ function shownPos(m) {
   return 50;
 }
 
-function displayTarget(side, m) {
-  const u = ui[side];
-  if (u.dragging) return u.val;
-  if (m && m.target >= 0) return m.target;
-  if (u.val !== null && performance.now() - u.pendingT < 1500) return u.val;  // command in flight
-  return null;
-}
-
 function render() {
   let canDrag = false;
   for (const side of SIDES) {
@@ -302,7 +314,7 @@ function render() {
     panel.classList.toggle('fault', fault);
     panel.classList.toggle('grabbed', ui[side].dragging);
 
-    const t = (cal && !fault) ? displayTarget(side, m) : null;
+    const t = (cal && !fault) ? ghostTarget(side) : null;
     if (t !== null && Math.abs(t - pos) >= 1) {
       ghost.style.width = widthFor(t) + '%';
       ghost.firstChild.textContent = t + '%';
@@ -323,7 +335,10 @@ function render() {
     if (fault) $(side + '-alert-text').textContent = FAULT_TEXT[m.fault] || 'Motor fault.';
 
     let hint = '';
-    if (!fault && !cal) hint = 'Position unknown: run a full Close, then a full Open to enable dragging.';
+    const note = ui[side].note;
+    if (queuedMove(side)) hint = 'Sending…';
+    else if (note && performance.now() < note.until) hint = note.text;
+    else if (!fault && !cal) hint = 'Position unknown: run a full Close, then a full Open to enable dragging.';
     else if (m.obst) hint = 'Stopped early (obstruction?). If it is actually at the end, press the same button again.';
     $(side + '-hint').textContent = hint;
   }
@@ -336,53 +351,68 @@ function render() {
   }
 }
 
-// Schedule inputs load once and are never overwritten by polls (a native time
-// picker mid-edit doesn't reliably count as focused); "Currently" stays live.
+// ---- Schedules (saved automatically on change) ----------------------------
+// Inputs load once from the device and are never overwritten by polls (a
+// native time picker mid-edit doesn't reliably count as focused). Changes are
+// sent shortly after the last edit; "Saved" shows once the device agrees.
 const scheduleLoaded = { morning: false, night: false };
+const schedTimers = {};
 function pad(n) { return String(n).padStart(2, '0'); }
+function schedText(s) { return pad(s.h) + ':' + pad(s.m) + (s.on ? ' · On' : ' · Off'); }
 function updateSchedule(which, s) {
-  $(which + '-current').textContent =
-    'Currently: ' + pad(s.h) + ':' + pad(s.m) + (s.on ? ' · On' : ' · Off');
-  if (scheduleLoaded[which]) return;
-  $(which + '-time').value = pad(s.h) + ':' + pad(s.m);
-  $(which + '-on').checked = s.on;
-  scheduleLoaded[which] = true;
+  if (!scheduleLoaded[which]) {
+    $(which + '-time').value = pad(s.h) + ':' + pad(s.m);
+    $(which + '-on').checked = s.on;
+    scheduleLoaded[which] = true;
+  }
+  if (schedTimers[which]) return;  // edit not sent yet
+  const v = $(which + '-time').value, on = $(which + '-on').checked;
+  const saved = v === pad(s.h) + ':' + pad(s.m) && on === s.on;
+  $(which + '-current').textContent = saved ? 'Saved · ' + schedText(s) : 'Saving…';
+}
+function schedChanged(which) {
+  clearTimeout(schedTimers[which]);
+  $(which + '-current').textContent = 'Saving…';
+  schedTimers[which] = setTimeout(() => {
+    schedTimers[which] = null;
+    const v = $(which + '-time').value;
+    if (!v) return;
+    const [h, m] = v.split(':').map(Number);
+    enqueue({ cmd: 'set_' + which, hour: h, min: m, enabled: $(which + '-on').checked });
+  }, 600);
+}
+for (const w of ['morning', 'night']) {
+  $(w + '-time').addEventListener('change', () => schedChanged(w));
+  $(w + '-on').addEventListener('change', () => schedChanged(w));
 }
 
 // ---- Polling ----------------------------------------------------------------
-function anyMoving() {
-  return !!status && SIDES.some(s => status[s].state.startsWith('MOVING'));
-}
-function wantFast() {
-  return SIDES.some(s => ui[s].dragging) || anyMoving() ||
-         performance.now() - lastInput < FAST_LINGER_MS;
+function busy() {
+  return SIDES.some(s => ui[s].pending || ui[s].dragging ||
+                         (status && status[s].state.startsWith('MOVING')));
 }
 
 async function poll() {
   const ctl = new AbortController();
-  const to = setTimeout(() => ctl.abort(), 3000);
+  const to = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
   try {
     const r = await fetch('/status', { cache: 'no-store', signal: ctl.signal });
     status = await r.json();
-    setLive(true);
+    failures = 0;
+    for (const s of SIDES) updatePending(s, status[s]);
     render();
   } catch (e) {
-    setLive(false);
+    failures++;
   }
   clearTimeout(to);
-}
-
-function setLive(ok) {
-  const now = performance.now();
-  if (ok) pollTimes.push(now);
-  pollTimes = pollTimes.filter(t => now - t < 1000);
-  $('dot').className = 'dot ' + (ok ? 'on' : 'off');
-  $('live').textContent = ok ? 'live · ' + pollTimes.length + ' Hz' : 'offline';
+  // One missed poll is normal on WiFi; only call it offline after a few.
+  $('dot').className = 'dot ' + (failures === 0 ? 'on' : failures < 3 ? '' : 'off');
+  $('live').textContent = failures < 3 ? 'connected' : 'offline';
 }
 
 async function tick() {
   timer = null;
-  if (document.hidden) return;
+  if (document.hidden || queue.length) return;  // commands first; the queue wakes us
   inflight = true;
   await poll();
   inflight = false;
@@ -390,64 +420,107 @@ async function tick() {
 }
 function schedule() {
   if (timer || inflight || document.hidden) return;
-  timer = setTimeout(tick, wantFast() ? POLL_FAST_MS : POLL_SLOW_MS);
+  timer = setTimeout(tick, busy() ? POLL_ACTIVE_MS : POLL_IDLE_MS);
 }
-function wake() {
-  lastInput = performance.now();
+function wake() {  // poll as soon as the current request (if any) finishes
   if (timer) { clearTimeout(timer); timer = null; }
   if (!inflight) tick();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
 
-// ---- Commands ---------------------------------------------------------------
-async function send(obj) {
+// ---- Command queue ----------------------------------------------------------
+// Every press goes into a queue that is sent one request at a time and retried
+// until the device answers, so a press made while the connection is slow is
+// not lost. Only the latest intent per curtain is kept (Open, then drag, then
+// Close before anything was sent = just Close); Stop jumps the queue and
+// cancels that curtain's waiting moves; anything undelivered after
+// CMD_EXPIRE_MS is dropped so a curtain never moves long after the tap.
+// Retrying is safe: every command gives the same result when repeated.
+const CMD_EXPIRE_MS = 8000;
+const CMD_TIMEOUT_MS = 2500;
+const CMD_RETRY_MS = 250;
+let queue = [], sending = false;
+
+function sideOf(c) { return SIDES.find(s => c.endsWith('_' + s)) || null; }
+function isMove(c) { return /^(open|close|stop|goto)_/.test(c); }
+function queuedMove(side) { return queue.some(q => q.side === side && isMove(q.body.cmd)); }
+function note(side, text) { if (side) ui[side].note = { text, until: performance.now() + 4000 }; }
+
+function enqueue(body) {
+  const side = sideOf(body.cmd);
+  const item = { body, side, at: performance.now() };
+  if (isMove(body.cmd) && side) {
+    queue = queue.filter(q => q.sending || !(q.side === side && isMove(q.body.cmd)));
+  } else {
+    queue = queue.filter(q => q.sending || q.body.cmd !== body.cmd);  // e.g. latest schedule edit wins
+  }
+  if (body.cmd.startsWith('stop_')) queue.splice(queue[0] && queue[0].sending ? 1 : 0, 0, item);
+  else queue.push(item);
+  render();
+  pumpQueue();
+}
+
+// 'ok' | 'rejected' (device said no; don't retry) | 'failed' (retry)
+async function post(body) {
+  const ctl = new AbortController();
+  const to = setTimeout(() => ctl.abort(), CMD_TIMEOUT_MS);
   try {
-    await fetch('/command', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify(obj) });
-  } catch (e) {}
+    const r = await fetch('/command', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify(body), signal: ctl.signal });
+    return r.ok ? 'ok' : (r.status === 400 ? 'rejected' : 'failed');
+  } catch (e) {
+    return 'failed';
+  } finally {
+    clearTimeout(to);
+  }
 }
+
+async function pumpQueue() {
+  if (sending) return;
+  sending = true;
+  while (queue.length) {
+    const item = queue[0];
+    if (performance.now() - item.at > CMD_EXPIRE_MS) {
+      queue.shift();
+      if (item.side && isMove(item.body.cmd)) { ui[item.side].pending = null; note(item.side, 'Not sent: no connection.'); }
+      render();
+      continue;
+    }
+    item.sending = true;
+    const res = await post(item.body);
+    item.sending = false;
+    if (res === 'failed') { await new Promise(r => setTimeout(r, CMD_RETRY_MS)); continue; }
+    const i = queue.indexOf(item);
+    if (i >= 0) queue.splice(i, 1);
+    if (item.side && ui[item.side].pending) {
+      if (res === 'ok') ui[item.side].pending.sentAt = performance.now();  // start the give-up clock now
+      else if (isMove(item.body.cmd)) ui[item.side].pending = null;
+    }
+    if (res === 'rejected') note(item.side, 'The device refused that command.');
+    render();
+  }
+  sending = false;
+  wake();
+}
+
 function cmd(c) {
-  for (const s of SIDES) if (c.endsWith(s)) ui[s].val = null;  // drop stale drag target
-  send({ cmd: c });
-  wake();
+  const side = sideOf(c);
+  const m = status && status[side];
+  if (c.startsWith('open_')) setPending(side, 100);
+  else if (c.startsWith('close_')) setPending(side, 0);
+  else ui[side].pending = null;  // stop
+  if (!m || m.pos < 0) ui[side].pending = null;  // no position to ghost
+  enqueue({ cmd: c });
 }
-function fixedIt(side) { send({ cmd: 'clear_fault_' + side }); wake(); }
+function fixedIt(side) { enqueue({ cmd: 'clear_fault_' + side }); }
 function recalibrate() {
-  if (confirm('Forget both curtains\' calibration?')) { send({ cmd: 'recalibrate' }); wake(); }
-}
-function sendSched(which) {
-  const v = $(which + '-time').value;
-  if (!v) return;
-  const [h, m] = v.split(':').map(Number);
-  send({ cmd: 'set_' + which, hour: h, min: m, enabled: $(which + '-on').checked });
-  wake();
+  if (confirm("Forget both curtains' calibration?")) enqueue({ cmd: 'recalibrate' });
 }
 
 // ---- Dragging ---------------------------------------------------------------
-// Press anywhere on a curtain's half of the window and slide: the curtain's
-// edge moves by however far your finger moves (relative, so it never jumps).
-// Go-to commands stream while dragging (throttled, one in flight, only on
-// change); the firmware retargets in place, so the real curtain follows.
-function pump(side) {
-  const u = ui[side];
-  if (u.sending || u.val === null || u.val === u.sentVal) return;
-  const wait = DRAG_SEND_MS - (performance.now() - u.lastSend);
-  if (wait > 0) {
-    if (!u.pumpTimer) u.pumpTimer = setTimeout(() => { u.pumpTimer = null; pump(side); }, wait);
-    return;
-  }
-  const v = u.val;
-  u.sending = true;
-  u.lastSend = performance.now();
-  u.pendingT = u.lastSend;
-  send({ cmd: 'goto_' + side, pos: v }).then(() => {
-    u.sending = false;
-    u.sentVal = v;
-    u.pendingT = performance.now();
-    pump(side);
-  });
-}
-
+// Press anywhere on a curtain's half of the window and slide: the ghost
+// curtain follows your finger (relative, so it never jumps). On release one
+// go-to command is queued; the ghost stays until the device confirms.
 const win = $('window');
 let drag = null;  // { side, startX, startWidth, pointerId }
 
@@ -457,40 +530,37 @@ win.addEventListener('pointerdown', e => {
   const side = (e.clientX - r.left < r.width / 2) ? 'left' : 'right';
   const m = status[side];
   if (m.pos < 0 || m.state === 'FAULT') return;  // uncalibrated / faulted: no dragging
-  const t = displayTarget(side, m);
+  const t = ghostTarget(side);
   drag = { side, startX: e.clientX, startWidth: widthFor(t !== null ? t : m.pos), pointerId: e.pointerId };
   win.setPointerCapture(e.pointerId);
   const u = ui[side];
   u.dragging = true;
-  u.sentVal = null;
   u.val = posForWidth(drag.startWidth);
   if (navigator.vibrate) navigator.vibrate(10);
   render();
-  wake();
 });
 win.addEventListener('pointermove', e => {
   if (!drag || e.pointerId !== drag.pointerId) return;
   const r = win.getBoundingClientRect();
   const dx = (e.clientX - drag.startX) / r.width * 100;  // % of window width
   const w = drag.side === 'left' ? drag.startWidth + dx : drag.startWidth - dx;
-  const u = ui[drag.side];
   const v = posForWidth(w);
-  if (v === u.val) return;
-  u.val = v;
-  lastInput = performance.now();
+  if (v === ui[drag.side].val) return;
+  ui[drag.side].val = v;
   render();
-  pump(drag.side);
 });
 function endDrag(e) {
   if (!drag || e.pointerId !== drag.pointerId) return;
-  const u = ui[drag.side];
-  u.dragging = false;
-  if (u.val <= 2) u.val = 0;        // snap: drive into the limit (re-anchors)
-  else if (u.val >= 98) u.val = 100;
-  pump(drag.side);
+  const side = drag.side, u = ui[side];
   drag = null;
-  render();
-  wake();
+  u.dragging = false;
+  let v = u.val;
+  if (v <= 2) v = 0;        // snap: drive into the limit (re-anchors)
+  else if (v >= 98) v = 100;
+  const m = status[side];
+  if (Math.abs(v - m.pos) < 1 && !m.state.startsWith('MOVING')) { render(); return; }  // a tap
+  setPending(side, v);
+  enqueue({ cmd: 'goto_' + side, pos: v });
 }
 win.addEventListener('pointerup', endDrag);
 win.addEventListener('pointercancel', endDrag);

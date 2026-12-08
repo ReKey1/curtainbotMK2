@@ -17,7 +17,7 @@
     commands.h    — command registry; add a row to COMMANDS[] to add an action
     webpage.h     — the HTML/CSS/JS control page (preview it locally with
                     `python tools/mock_server.py` — no flashing needed)
-    webui.h       — GET / + GET /status + POST /command, idle/active cadence
+    webui.h       — GET / + GET /status + POST /command
 
   Note: position calibration (travel span / direction / endpoint) lives in
   RAM only — it does not survive a reboot. After power-up, do one full close
@@ -40,6 +40,7 @@ const int LED_PIN = 2;  // onboard LED: WiFi connection indicator
 void wifiConnect() {
   Serial.print("Connecting to WiFi");
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(WIFI_POWER_SAVE);  // power-save adds 100-300 ms per request
   WiFi.begin(SECRET_SSID, SECRET_OPTIONAL_PASS);
 
   unsigned long start = millis();
@@ -71,7 +72,7 @@ void setup() {
 
 void loop() {
   controlLoop();            // motor ramp/stall updates + physical buttons
-  webUpdate();              // web UI / API (idle 500 ms / active every pass)
+  webUpdate();              // web UI / API
   schedulerUpdate();        // fire morning/night routines when due
   storageUpdate();          // persist fault latch changes
   digitalWrite(LED_PIN, WiFi.status() == WL_CONNECTED ? HIGH : LOW);
